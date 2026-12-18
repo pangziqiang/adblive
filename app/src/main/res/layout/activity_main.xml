@@ -433,6 +433,15 @@
                             android:layout_marginStart="48dp"
                             android:layout_marginTop="0dp" />
                         <TextView
+                            android:id="@+id/tvAllowStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="48dp"
+                            android:layout_marginTop="2dp"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:visibility="gone" />
+                        <TextView
                             android:id="@+id/btnAllowEdit"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
