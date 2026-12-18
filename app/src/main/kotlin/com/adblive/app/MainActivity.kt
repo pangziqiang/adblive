@@ -25,6 +25,7 @@ import com.adblive.app.util.AdbGuardManager
 import com.adblive.app.util.SecureSettingsPermission
 import com.adblive.app.util.ShieldStateFile
 import com.adblive.app.util.ShellUtils
+import com.adblive.app.util.SourceAllowlist
 import com.adblive.app.util.XposedStatus
 
 class MainActivity : AppCompatActivity() {
@@ -47,16 +48,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swShield: MaterialSwitch
     private lateinit var swGuard: MaterialSwitch
     private lateinit var swAdb: MaterialSwitch
+    private lateinit var swAllow: MaterialSwitch
+    private lateinit var tvAllow: TextView
+    private lateinit var tvAllowStatus: TextView
     private lateinit var cardXposed: MaterialCardView
     private lateinit var cardRoot: MaterialCardView
     private lateinit var cardGuard: MaterialCardView
     private lateinit var cardAdb: MaterialCardView
     private lateinit var cardBoot: MaterialCardView
+    private lateinit var cardAllow: MaterialCardView
     private lateinit var icShield: ImageView
     private lateinit var icRoot: ImageView
     private lateinit var icAdb: ImageView
     private lateinit var icGuard: ImageView
     private lateinit var icBoot: ImageView
+    private lateinit var icAllow: ImageView
+    private lateinit var btnAllowEdit: TextView
     private lateinit var tvAboutDesc: TextView
     private lateinit var tvAboutToggle: TextView
     private lateinit var progress: ProgressBar
@@ -98,16 +105,22 @@ class MainActivity : AppCompatActivity() {
         swBoot = findViewById(R.id.swBoot)
         swGuard = findViewById(R.id.swGuard)
         swAdb = findViewById(R.id.swAdb)
+        swAllow = findViewById(R.id.swAllow)
+        tvAllow = findViewById(R.id.tvAllow)
+        tvAllowStatus = findViewById(R.id.tvAllowStatus)
         cardXposed = findViewById(R.id.cardXposed)
         cardRoot = findViewById(R.id.cardRoot)
         cardGuard = findViewById(R.id.cardGuard)
         cardAdb = findViewById(R.id.cardAdb)
         cardBoot = findViewById(R.id.cardBoot)
+        cardAllow = findViewById(R.id.cardAllow)
         icShield = findViewById(R.id.icShield)
         icRoot = findViewById(R.id.icRoot)
         icAdb = findViewById(R.id.icAdb)
         icGuard = findViewById(R.id.icGuard)
         icBoot = findViewById(R.id.icBoot)
+        icAllow = findViewById(R.id.icAllow)
+        btnAllowEdit = findViewById(R.id.btnAllowEdit)
         progress = findViewById(R.id.progress)
         btnRefresh = findViewById(R.id.btnRefresh)
         swipeRefresh = findViewById(R.id.swipeRefresh)
@@ -116,6 +129,9 @@ class MainActivity : AppCompatActivity() {
         swAdb.setOnCheckedChangeListener { _, checked -> if (swAdb.isPressed) toggleAdb(checked) }
         swShield.setOnCheckedChangeListener { _, checked -> if (swShield.isPressed) toggleShield(checked) }
         swBoot.setOnCheckedChangeListener { _, checked -> if (swBoot.isPressed) toggleBoot(checked) }
+        swAllow.setOnCheckedChangeListener { _, checked -> if (swAllow.isPressed) toggleAllow(checked) }
+        btnAllowEdit.setOnClickListener { showAllowDialog() }
+        cardAllow.setOnClickListener { showAllowDialog() }
         btnRefresh.setOnClickListener { refresh() }
         swipeRefresh.setOnRefreshListener { refresh() }
         swipeRefresh.setColorSchemeColors(getColor(R.color.teal))
@@ -179,7 +195,15 @@ class MainActivity : AppCompatActivity() {
                 if (!ShellUtils.probeRoot()) return@Thread
                 if (AdbGuardManager.isGuardRunning()) {
                     // B5: guard already up, but refresh script file so upgraded versions take effect
+                    val scriptCurrent = AdbGuardManager.isScriptVersionCurrent()
                     AdbGuardManager.refreshScript(this@MainActivity)
+                    if (!scriptCurrent) {
+                        val restarted = AdbGuardManager.restartGuard(this@MainActivity)
+                        if (restarted) runOnUiThread {
+                            appendLog("guard script updated, restarted")
+                            refresh()
+                        }
+                    }
                     return@Thread
                 }
                 val ok = AdbGuardManager.deployAndStart(this@MainActivity)
@@ -277,6 +301,24 @@ class MainActivity : AppCompatActivity() {
                 adbOn = adbNow
                 guardOn = guardDeployed && guardRunning
 
+                var allowStatus: AdbGuardManager.AllowStatus? = null
+                if (rootNow) {
+                    allowStatus = AdbGuardManager.readAllowStatus()
+                    val file = AdbGuardManager.readAllowFile()
+                    if (file != null) {
+                        if (!file.exists) {
+                            if (AdbGuardManager.isAllowEnabled(this@MainActivity) || AdbGuardManager.getAllowSources(this@MainActivity).isNotBlank()) {
+                                AdbGuardManager.saveAllowConfig(this@MainActivity, false, "")
+                            }
+                        } else if (file.content != AdbGuardManager.getAllowSources(this@MainActivity)) {
+                            val synced = try {
+                                SourceAllowlist.normalize(file.content).joinToString("\n")
+                            } catch (_: Exception) { file.content.trim() }
+                            AdbGuardManager.saveAllowConfig(this@MainActivity, true, synced)
+                        }
+                    }
+                }
+
                 runOnUiThread {
                     ipText = ip
                     tvIp.text = ip.ifEmpty { "--" }
@@ -296,6 +338,33 @@ class MainActivity : AppCompatActivity() {
                     swGuard.isChecked = guardOn
                     cardGuard.strokeColor = getColor(if (guardOn) R.color.card_border_on else R.color.card_border_off)
                     tintCircle(icGuard, guardOn)
+
+                    val allowPref = AdbGuardManager.isAllowEnabled(this@MainActivity)
+                    val allowSources = AdbGuardManager.getAllowSources(this@MainActivity)
+                    val allowConfigured = allowSources.isNotBlank()
+                    val allowActive = allowPref && allowConfigured && guardOn
+                    val pending = allowStatus?.pending == true
+                    tvAllow.text = when {
+                        allowActive && pending -> getString(R.string.allow_pending)
+                        allowActive && allowStatus?.active == true -> getString(R.string.allow_active)
+                        allowActive && allowStatus != null && !allowStatus.active -> getString(R.string.allow_failed)
+                        allowActive -> getString(R.string.allow_unknown)
+                        allowPref && allowConfigured -> getString(R.string.allow_need_guard)
+                        else -> getString(R.string.allow_inactive)
+                    }
+                    swAllow.isChecked = allowPref && allowConfigured
+                    val allowOnUi = allowActive && allowStatus?.active == true && !pending
+                    cardAllow.strokeColor = getColor(if (allowOnUi) R.color.card_border_on else R.color.card_border_off)
+                    tintCircle(icAllow, allowOnUi)
+                    tvAllowStatus.visibility = if (allowActive) View.VISIBLE else View.GONE
+                    tvAllowStatus.text = when {
+                        !allowActive -> ""
+                        pending -> getString(R.string.allow_status_pending)
+                        allowStatus == null -> getString(R.string.allow_status_unknown)
+                        !allowStatus.active -> getString(R.string.allow_status_failed, allowReasonText(allowStatus.reason))
+                        allowStatus.partial -> getString(R.string.allow_status_partial, allowStatus.v4Count, allowStatus.v6Count, allowReasonText(allowStatus.reason))
+                        else -> getString(R.string.allow_status_active, allowStatus.v4Count, allowStatus.v6Count)
+                    }
 
                     val shieldUi = shieldActual
                     val shieldActive = shieldUi && xposedOk
@@ -438,6 +507,231 @@ class MainActivity : AppCompatActivity() {
             tintCircle(icBoot, on)
             appendLog("auto-start " + (if (on) "enabled" else "disabled"))
         }
+    }
+
+    private fun toggleAllow(on: Boolean) {
+        if (!rootOk) {
+            appendLog("需要 Root 权限才能设置来源限制")
+            showRootRequiredHint()
+            swAllow.isChecked = !on
+            return
+        }
+        if (on) {
+            if (!guardOn) {
+                appendLog("来源限制需要开启被动守护")
+                swAllow.isChecked = false
+                showHintDialog(getString(R.string.allow_label), getString(R.string.allow_need_guard))
+                return
+            }
+            val sources = AdbGuardManager.getAllowSources(this)
+            if (sources.isBlank()) {
+                swAllow.isChecked = false
+                showAllowDialog()
+                return
+            }
+            val list = try { SourceAllowlist.normalize(sources) } catch (_: IllegalArgumentException) {
+                swAllow.isChecked = false
+                showAllowDialog()
+                return
+            }
+            applyAllowlistWithRollback(list)
+        } else {
+            AdbGuardManager.saveAllowConfig(this, false, AdbGuardManager.getAllowSources(this))
+            Thread {
+                AdbGuardManager.clearAllowSources(AdbGuardManager.readCurrentPort())
+                runOnUiThread {
+                    appendLog("allowlist off")
+                    refresh()
+                }
+            }.start()
+        }
+    }
+
+    private fun allowReasonText(reason: String): String = when (reason) {
+        "no_bin" -> getString(R.string.allow_reason_no_bin)
+        "no_chain" -> getString(R.string.allow_reason_no_chain)
+        "no_valid" -> getString(R.string.allow_reason_no_valid)
+        "no_jump" -> getString(R.string.allow_reason_no_jump)
+        "no_rules" -> getString(R.string.allow_reason_no_rules)
+        "partial" -> getString(R.string.allow_reason_partial)
+        "empty" -> getString(R.string.allow_reason_empty)
+        "off" -> getString(R.string.allow_reason_off)
+        "adb_disabled" -> getString(R.string.allow_reason_adb_disabled)
+        else -> reason.ifEmpty { getString(R.string.allow_reason_unknown) }
+    }
+
+    private fun mergeSources(list: List<String>, extra: List<String>): List<String> {
+        return try { SourceAllowlist.normalize((list + extra).joinToString("\n")) } catch (_: Exception) { list }
+    }
+
+    private fun applyAllowlistWithRollback(list: List<String>) {
+        val normalized = list.joinToString("\n")
+        AdbGuardManager.saveAllowConfig(this, true, normalized)
+        Thread {
+            val wrote = AdbGuardManager.writeAllowSourcesWithRollback(normalized)
+            val applied = if (wrote) AdbGuardManager.applyAllowNow() else false
+            val status = if (wrote) AdbGuardManager.readAllowStatus() else null
+            runOnUiThread {
+                appendLog("allowlist saved (" + list.size + ") " + (if (wrote && applied) "applied" else "apply failed"))
+                refresh()
+                if (!wrote) {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.allow_save_failed_title)
+                        .setMessage(R.string.allow_save_failed_message)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                } else {
+                    showAllowConfirmDialog(status)
+                    handler.postDelayed({ refresh() }, 65_000L)
+                }
+            }
+        }.start()
+    }
+
+    private fun showAllowConfirmDialog(status: AdbGuardManager.AllowStatus?) {
+        val title: Int
+        val message: String
+        if (status?.active == true && status.partial) {
+            title = R.string.allow_confirm_title_active
+            message = getString(R.string.allow_confirm_message_partial, status.v4Count, status.v6Count, allowReasonText(status.reason))
+        } else if (status?.active == true) {
+            title = R.string.allow_confirm_title_active
+            message = getString(R.string.allow_confirm_message_active, status.v4Count, status.v6Count)
+        } else {
+            title = R.string.allow_confirm_title_inactive
+            message = getString(R.string.allow_confirm_message_failed, allowReasonText(status?.reason ?: ""))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setCancelable(true)
+            .setPositiveButton(R.string.allow_keep) { _, _ ->
+                Thread {
+                    AdbGuardManager.confirmAllowSources()
+                    runOnUiThread {
+                        appendLog("allowlist kept")
+                        refresh()
+                    }
+                }.start()
+            }
+            .setNegativeButton(R.string.allow_rollback_now) { _, _ ->
+                Thread {
+                    AdbGuardManager.rollbackAllowSources()
+                    runOnUiThread {
+                        appendLog("allowlist rolled back")
+                        refresh()
+                    }
+                }.start()
+            }
+            .show()
+    }
+
+    private fun showAllowDialog() {
+        val dialog = android.app.Dialog(this)
+        dialog.setContentView(R.layout.dialog_allow_list)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val edit = dialog.findViewById<android.widget.EditText>(R.id.edtAllow)
+        val tvCurrent = dialog.findViewById<TextView>(R.id.tvAllowCurrent)
+        val btnAddCurrent = dialog.findViewById<TextView>(R.id.btnAllowAddCurrent)
+        var currentClients: List<String> = emptyList()
+        edit.setText(AdbGuardManager.getAllowSources(this))
+
+        fun loadCurrentClients() {
+            tvCurrent.text = getString(R.string.allow_current_loading)
+            btnAddCurrent.visibility = View.GONE
+            Thread {
+                val list = if (rootOk) AdbGuardManager.getCurrentAdbClients() else emptyList()
+                currentClients = list
+                runOnUiThread {
+                    if (!dialog.isShowing) return@runOnUiThread
+                    if (list.isEmpty()) {
+                        tvCurrent.text = getString(R.string.allow_current_none)
+                        btnAddCurrent.visibility = View.GONE
+                    } else {
+                        tvCurrent.text = getString(R.string.allow_current_found, list.joinToString(", "))
+                        btnAddCurrent.visibility = View.VISIBLE
+                    }
+                }
+            }.start()
+        }
+        loadCurrentClients()
+
+        btnAddCurrent.setOnClickListener {
+            if (currentClients.isEmpty()) return@setOnClickListener
+            val list = try {
+                SourceAllowlist.normalize(edit.text.toString())
+            } catch (e: IllegalArgumentException) {
+                edit.error = getString(R.string.allow_dialog_invalid, e.message ?: "")
+                return@setOnClickListener
+            }
+            val missing = currentClients.filterNot { SourceAllowlist.isCovered(list, it) }
+            if (missing.isEmpty()) {
+                edit.error = getString(R.string.allow_current_already)
+                return@setOnClickListener
+            }
+            edit.setText(mergeSources(list, missing).joinToString("\n"))
+        }
+
+        fun doSave(list: List<String>) {
+            if (!rootOk) {
+                appendLog("需要 Root 权限才能设置来源限制")
+                showRootRequiredHint()
+                return
+            }
+            dialog.dismiss()
+            applyAllowlistWithRollback(list)
+        }
+
+        fun proceedSave(list: List<String>) {
+            val missing = currentClients.filterNot { SourceAllowlist.isCovered(list, it) }
+            if (missing.isNotEmpty()) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.allow_lockout_title)
+                    .setMessage(getString(R.string.allow_lockout_message, missing.joinToString(", ")))
+                    .setNegativeButton(R.string.allow_cancel, null)
+                    .setNeutralButton(R.string.allow_lockout_save_anyway) { _, _ -> doSave(list) }
+                    .setPositiveButton(R.string.allow_lockout_add_save) { _, _ -> doSave(mergeSources(list, missing)) }
+                    .show()
+            } else {
+                doSave(list)
+            }
+        }
+
+        dialog.findViewById<TextView>(R.id.btnCancel)?.setOnClickListener { dialog.dismiss() }
+        dialog.findViewById<TextView>(R.id.btnSave)?.setOnClickListener {
+            val list = try {
+                SourceAllowlist.normalize(edit.text.toString())
+            } catch (e: IllegalArgumentException) {
+                edit.error = getString(R.string.allow_dialog_invalid, e.message ?: "")
+                return@setOnClickListener
+            }
+            if (list.isEmpty()) {
+                edit.error = getString(R.string.allow_dialog_empty)
+                return@setOnClickListener
+            }
+            if (!rootOk) {
+                appendLog("需要 Root 权限才能设置来源限制")
+                showRootRequiredHint()
+                return@setOnClickListener
+            }
+            // 重新读取当前连接来源，防止弹窗打开后新连上的 ADB 客户端被漏掉
+            Thread {
+                val latest = AdbGuardManager.getCurrentAdbClients()
+                currentClients = latest
+                runOnUiThread {
+                    if (!dialog.isShowing) return@runOnUiThread
+                    if (latest.isNotEmpty()) {
+                        tvCurrent.text = getString(R.string.allow_current_found, latest.joinToString(", "))
+                        btnAddCurrent.visibility = View.VISIBLE
+                    }
+                    proceedSave(list)
+                }
+            }.start()
+        }
+
+        dialog.show()
+        val w = resources.displayMetrics.widthPixels
+        dialog.window?.setLayout((w * 0.9).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     // #7: refresh shield state in-memory after arm/disarm
