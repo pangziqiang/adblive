@@ -25,6 +25,7 @@ import com.adblive.app.util.AdbGuardManager
 import com.adblive.app.util.SecureSettingsPermission
 import com.adblive.app.util.ShieldStateFile
 import com.adblive.app.util.ShellUtils
+import com.adblive.app.util.SourceAllowlist
 import com.adblive.app.util.XposedStatus
 
 class MainActivity : AppCompatActivity() {
@@ -47,16 +48,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swShield: MaterialSwitch
     private lateinit var swGuard: MaterialSwitch
     private lateinit var swAdb: MaterialSwitch
+    private lateinit var swAllow: MaterialSwitch
+    private lateinit var tvAllow: TextView
     private lateinit var cardXposed: MaterialCardView
     private lateinit var cardRoot: MaterialCardView
     private lateinit var cardGuard: MaterialCardView
     private lateinit var cardAdb: MaterialCardView
     private lateinit var cardBoot: MaterialCardView
+    private lateinit var cardAllow: MaterialCardView
     private lateinit var icShield: ImageView
     private lateinit var icRoot: ImageView
     private lateinit var icAdb: ImageView
     private lateinit var icGuard: ImageView
     private lateinit var icBoot: ImageView
+    private lateinit var icAllow: ImageView
+    private lateinit var btnAllowEdit: TextView
     private lateinit var tvAboutDesc: TextView
     private lateinit var tvAboutToggle: TextView
     private lateinit var progress: ProgressBar
@@ -98,16 +104,21 @@ class MainActivity : AppCompatActivity() {
         swBoot = findViewById(R.id.swBoot)
         swGuard = findViewById(R.id.swGuard)
         swAdb = findViewById(R.id.swAdb)
+        swAllow = findViewById(R.id.swAllow)
+        tvAllow = findViewById(R.id.tvAllow)
         cardXposed = findViewById(R.id.cardXposed)
         cardRoot = findViewById(R.id.cardRoot)
         cardGuard = findViewById(R.id.cardGuard)
         cardAdb = findViewById(R.id.cardAdb)
         cardBoot = findViewById(R.id.cardBoot)
+        cardAllow = findViewById(R.id.cardAllow)
         icShield = findViewById(R.id.icShield)
         icRoot = findViewById(R.id.icRoot)
         icAdb = findViewById(R.id.icAdb)
         icGuard = findViewById(R.id.icGuard)
         icBoot = findViewById(R.id.icBoot)
+        icAllow = findViewById(R.id.icAllow)
+        btnAllowEdit = findViewById(R.id.btnAllowEdit)
         progress = findViewById(R.id.progress)
         btnRefresh = findViewById(R.id.btnRefresh)
         swipeRefresh = findViewById(R.id.swipeRefresh)
@@ -116,6 +127,9 @@ class MainActivity : AppCompatActivity() {
         swAdb.setOnCheckedChangeListener { _, checked -> if (swAdb.isPressed) toggleAdb(checked) }
         swShield.setOnCheckedChangeListener { _, checked -> if (swShield.isPressed) toggleShield(checked) }
         swBoot.setOnCheckedChangeListener { _, checked -> if (swBoot.isPressed) toggleBoot(checked) }
+        swAllow.setOnCheckedChangeListener { _, checked -> if (swAllow.isPressed) toggleAllow(checked) }
+        btnAllowEdit.setOnClickListener { showAllowDialog() }
+        cardAllow.setOnClickListener { showAllowDialog() }
         btnRefresh.setOnClickListener { refresh() }
         swipeRefresh.setOnRefreshListener { refresh() }
         swipeRefresh.setColorSchemeColors(getColor(R.color.teal))
@@ -297,6 +311,19 @@ class MainActivity : AppCompatActivity() {
                     cardGuard.strokeColor = getColor(if (guardOn) R.color.card_border_on else R.color.card_border_off)
                     tintCircle(icGuard, guardOn)
 
+                    val allowPref = AdbGuardManager.isAllowEnabled(this@MainActivity)
+                    val allowSources = AdbGuardManager.getAllowSources(this@MainActivity)
+                    val allowConfigured = allowSources.isNotBlank()
+                    val allowActive = allowPref && allowConfigured && guardOn
+                    tvAllow.text = when {
+                        allowActive -> getString(R.string.allow_active)
+                        allowPref && allowConfigured -> getString(R.string.allow_need_guard)
+                        else -> getString(R.string.allow_inactive)
+                    }
+                    swAllow.isChecked = allowPref && allowConfigured
+                    cardAllow.strokeColor = getColor(if (allowActive) R.color.card_border_on else R.color.card_border_off)
+                    tintCircle(icAllow, allowActive)
+
                     val shieldUi = shieldActual
                     val shieldActive = shieldUi && xposedOk
                     tvShield.text = if (shieldActive) getString(R.string.shield_active) else getString(R.string.shield_inactive)
@@ -438,6 +465,87 @@ class MainActivity : AppCompatActivity() {
             tintCircle(icBoot, on)
             appendLog("auto-start " + (if (on) "enabled" else "disabled"))
         }
+    }
+
+    private fun toggleAllow(on: Boolean) {
+        if (!rootOk) {
+            appendLog("需要 Root 权限才能设置来源限制")
+            showRootRequiredHint()
+            swAllow.isChecked = !on
+            return
+        }
+        if (on) {
+            if (!guardOn) {
+                appendLog("来源限制需要开启被动守护")
+                swAllow.isChecked = false
+                showHintDialog(getString(R.string.allow_label), getString(R.string.allow_need_guard))
+                return
+            }
+            val sources = AdbGuardManager.getAllowSources(this)
+            if (sources.isBlank()) {
+                swAllow.isChecked = false
+                showAllowDialog()
+                return
+            }
+            AdbGuardManager.saveAllowConfig(this, true, sources)
+            Thread {
+                val wrote = AdbGuardManager.writeAllowSources(sources)
+                val applied = if (wrote) AdbGuardManager.applyAllowNow() else false
+                runOnUiThread {
+                    appendLog("allowlist " + (if (wrote && applied) "applied" else "apply failed"))
+                    refresh()
+                }
+            }.start()
+        } else {
+            AdbGuardManager.saveAllowConfig(this, false, AdbGuardManager.getAllowSources(this))
+            Thread {
+                AdbGuardManager.clearAllowSources(AdbGuardManager.readCurrentPort())
+                runOnUiThread {
+                    appendLog("allowlist off")
+                    refresh()
+                }
+            }.start()
+        }
+    }
+
+    private fun showAllowDialog() {
+        val dialog = android.app.Dialog(this)
+        dialog.setContentView(R.layout.dialog_allow_list)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val edit = dialog.findViewById<android.widget.EditText>(R.id.edtAllow)
+        edit.setText(AdbGuardManager.getAllowSources(this))
+        dialog.findViewById<android.widget.TextView>(R.id.btnCancel)?.setOnClickListener { dialog.dismiss() }
+        dialog.findViewById<android.widget.TextView>(R.id.btnSave)?.setOnClickListener {
+            val list = try {
+                SourceAllowlist.normalize(edit.text.toString())
+            } catch (e: IllegalArgumentException) {
+                edit.error = getString(R.string.allow_dialog_invalid, e.message ?: "")
+                return@setOnClickListener
+            }
+            if (list.isEmpty()) {
+                edit.error = getString(R.string.allow_dialog_empty)
+                return@setOnClickListener
+            }
+            if (!rootOk) {
+                appendLog("需要 Root 权限才能设置来源限制")
+                showRootRequiredHint()
+                return@setOnClickListener
+            }
+            val normalized = list.joinToString("\n")
+            AdbGuardManager.saveAllowConfig(this, true, normalized)
+            Thread {
+                val wrote = AdbGuardManager.writeAllowSources(normalized)
+                val applied = if (wrote) AdbGuardManager.applyAllowNow() else false
+                runOnUiThread {
+                    appendLog("allowlist saved (" + list.size + ") " + (if (wrote && applied) "applied" else "apply failed"))
+                    dialog.dismiss()
+                    refresh()
+                }
+            }.start()
+        }
+        dialog.show()
+        val w = resources.displayMetrics.widthPixels
+        dialog.window?.setLayout((w * 0.9).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     // #7: refresh shield state in-memory after arm/disarm

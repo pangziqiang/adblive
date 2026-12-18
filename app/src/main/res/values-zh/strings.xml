@@ -41,4 +41,18 @@
     <string name="log_label">日志</string>
     <string name="refresh">刷新</string>
     <string name="status_checking">检测中…</string>
+    <string name="allow_label">来源限制</string>
+    <string name="allow_active">白名单生效中</string>
+    <string name="allow_inactive">未启用</string>
+    <string name="allow_need_guard">需先开启被动守护</string>
+    <string name="allow_desc">只允许白名单里的 IP / 网段连接固定 ADB 端口（默认关闭 = 不限制）。由 root 防火墙（iptables/ip6tables）实现，被动守护每 10 秒重新校准；需要系统支持 iptables。</string>
+    <string name="allow_edit">编辑白名单 ›</string>
+    <string name="allow_dialog_title">允许的来源</string>
+    <string name="allow_dialog_hint">每行一条 IP 或 CIDR，支持 IPv4 / IPv6；# 开头为注释。</string>
+    <string name="allow_dialog_example">100.64.0.0/10\n192.168.1.20</string>
+    <string name="allow_dialog_warn">保存后立即生效。如果当前 ADB 客户端不在白名单内，连接会被断开。需要开启被动守护（root + iptables）。</string>
+    <string name="allow_dialog_empty">至少填写一条 IP 或 CIDR</string>
+    <string name="allow_dialog_invalid">无效的 IP/CIDR：%1$s</string>
+    <string name="allow_save">保存</string>
+    <string name="allow_cancel">取消</string>
 </resources>

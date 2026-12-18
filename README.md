@@ -9,6 +9,7 @@
 * 被动守护（Guard）：root 授权后部署 shell 守护脚本，10s 轮询自动恢复无线 ADB
 * 用户意志尊重：用户主动关闭 ADB 时写入意图文件，守护 / 开机自启均不恢复
 * 开机自启：重启后自动部署守护、恢复无线 ADB
+* 来源限制（可选，默认关闭）：只允许指定 IP / CIDR 连接固定 ADB 端口（例如只放行 tailnet `100.64.0.0/10`），由 root 侧 iptables / ip6tables 规则实现，10s 周期自动校准；关闭或卸载时自动清理
 * 卸载零残留：卸载时清理全部注入钩子、守护进程与状态文件，无僵尸残留
 
 ## 贡献鸣谢
@@ -36,6 +37,7 @@ export JAVA_HOME=/usr/local/opt/openjdk@17
 
 * 盾状态：/data/system/adblive_shield_armed
 * 守护：/data/adb/service.d/99_adblive_guard.sh
+* 来源白名单：/data/adb/adblive_allow_sources（每行一条 IP/CIDR；文件不存在或为空 = 不限制）
 * 用户意图：/data/adb/adblive_user_disabled_adb
 * 开机自启标记：/data/adb/adblive_boot_enabled
 

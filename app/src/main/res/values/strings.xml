@@ -41,4 +41,18 @@
     <string name="log_label">LOG</string>
     <string name="refresh">Refresh</string>
     <string name="status_checking">Checking…</string>
+    <string name="allow_label">Source Restriction</string>
+    <string name="allow_active">Allowlist enforcing</string>
+    <string name="allow_inactive">Off</string>
+    <string name="allow_need_guard">Enable Passive Guard first</string>
+    <string name="allow_desc">Only allow whitelisted IPs / CIDRs to connect to the fixed ADB port (default off = all sources). Applied by the root firewall (iptables/ip6tables) and re-applied every 10s by Passive Guard; requires iptables support.</string>
+    <string name="allow_edit">Edit allowlist ›</string>
+    <string name="allow_dialog_title">Allowed sources</string>
+    <string name="allow_dialog_hint">One IP or CIDR per line, IPv4 or IPv6. Comments start with #.</string>
+    <string name="allow_dialog_example">100.64.0.0/10\n192.168.1.20</string>
+    <string name="allow_dialog_warn">Applies immediately. If the current ADB client is not covered, its connection will be dropped. Requires Passive Guard (root + iptables).</string>
+    <string name="allow_dialog_empty">Enter at least one IP or CIDR</string>
+    <string name="allow_dialog_invalid">Invalid IP/CIDR: %1$s</string>
+    <string name="allow_save">Save</string>
+    <string name="allow_cancel">Cancel</string>
 </resources>

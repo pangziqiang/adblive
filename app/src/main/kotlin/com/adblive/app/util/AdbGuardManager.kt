@@ -21,6 +21,9 @@ object AdbGuardManager {
     private const val CLEANER_VERSION_FILE = "/data/local/tmp/adblive_cleaner.ver"
     /** 脚本实现变更时递增：旧版本进程还活着也要重新部署 */
     private const val CLEANER_VERSION = "4"
+    private const val ALLOW_FILE = "/data/adb/adblive_allow_sources"
+    private const val ALLOW_CHAIN = "adblive_src"
+    private const val ALLOW_STATE = "/data/local/tmp/adblive_allow.applied"
 
     private const val STATE_CACHE_TTL_MS = 10_000L
     @Volatile private var cachedRunning: Boolean? = null
@@ -37,6 +40,60 @@ object AdbGuardManager {
             .putBoolean("guard_enabled", enabled)
             .putBoolean(KEY_USER_DISABLED, !enabled)
             .apply()
+    }
+
+    fun isAllowEnabled(context: Context): Boolean {
+        return context.getSharedPreferences("adblive_guard", Context.MODE_PRIVATE)
+            .getBoolean("allow_enabled", false)
+    }
+
+    fun getAllowSources(context: Context): String {
+        return context.getSharedPreferences("adblive_guard", Context.MODE_PRIVATE)
+            .getString("allow_sources", "") ?: ""
+    }
+
+    fun saveAllowConfig(context: Context, enabled: Boolean, sources: String) {
+        context.getSharedPreferences("adblive_guard", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("allow_enabled", enabled)
+            .putString("allow_sources", sources)
+            .apply()
+    }
+
+    /** 写来源白名单文件（每行一条 IP/CIDR，空文件等于关闭）。 */
+    fun writeAllowSources(sources: String): Boolean {
+        val b64 = Base64.encodeToString(sources.toByteArray(), Base64.NO_WRAP)
+        val cmd = "printf '%s' '" + b64 + "' | base64 -d > " + ALLOW_FILE + " && chmod 644 " + ALLOW_FILE
+        return ShellUtils.executeSu(cmd, 3000).isSuccess()
+    }
+
+    /** 让当前运行中的守护立刻按最新白名单重算规则，不等下一个 10s 周期。 */
+    fun applyAllowNow(): Boolean {
+        val r = ShellUtils.executeSu(
+            "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " apply-once && echo DONE; fi",
+            6000
+        )
+        return r.output.contains("DONE")
+    }
+
+    private fun firewallCleanupCmd(port: Int): String {
+        return "for BIN in iptables ip6tables; do " +
+            "command -v \$BIN >/dev/null 2>&1 || continue; " +
+            "for P in 5555 " + port + "; do " +
+            "while \$BIN -w -D INPUT -p tcp --dport \$P -j " + ALLOW_CHAIN + " 2>/dev/null; do :; done; " +
+            "done; " +
+            "\$BIN -w -F " + ALLOW_CHAIN + " 2>/dev/null; " +
+            "\$BIN -w -X " + ALLOW_CHAIN + " 2>/dev/null; " +
+            "done; rm -f " + ALLOW_STATE
+    }
+
+    fun cleanupSourceGuard(port: Int) {
+        ShellUtils.executeSu(firewallCleanupCmd(port), 3000)
+    }
+
+    /** 关闭来源限制：删白名单文件并立即拆掉防火墙规则。 */
+    fun clearAllowSources(port: Int): Boolean {
+        return ShellUtils.executeSu("rm -f " + ALLOW_FILE + "; " + firewallCleanupCmd(port), 3000).isSuccess()
     }
 
     /** Write boot auto-start marker file so the guard knows whether to self-start at boot */
@@ -140,6 +197,7 @@ object AdbGuardManager {
         invalidateStateCache()
         // 守护停了，但 App 设的固定端口可能还在，交给一次性清理器兜底（卸载后零残留）
         val port = ShellUtils.executeSu("getprop service.adb.tcp.port").scalar()
+        cleanupSourceGuard(port.toIntOrNull() ?: 5555)
         if (port == "5555") ensureUninstallCleaner(context) else removeUninstallCleaner()
         return r.isSuccess()
     }
