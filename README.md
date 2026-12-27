@@ -53,6 +53,7 @@ export JAVA_HOME=/usr/local/opt/openjdk@17
 * **Passive Guard (root)**: deploys a shell watchdog script that polls every 10s and restores wireless ADB automatically
 * **User's will respected**: turning off wireless ADB inside the app writes an intent file; guard / boot auto-start will not pull it back
 * **Boot auto-start**: redeploys the guard and restores wireless ADB after reboot
+* **Optional source allowlist**: restricts port 5555 to configured IPv4/IPv6 IPs or CIDRs via root iptables/ip6tables, with current-client detection, a single edit/save/final-confirm dialog, 60-second keep/auto-rollback protection and script-verified status reporting (requires Passive Guard)
 * **Zero residue on uninstall**: all hooks, guard process and state files are cleaned up on uninstall
 
 Compatible with KernelSU / Magisk root and the LSPosed module environment. Fixed port **5555**, minSdk 30 (Android 11).
