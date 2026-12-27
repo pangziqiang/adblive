@@ -73,7 +73,8 @@ for BIN in iptables ip6tables; do
     $BIN -w -F adblive_src 2>/dev/null
     $BIN -w -X adblive_src 2>/dev/null
 done
-rm -f /data/local/tmp/adblive_allow.applied /data/local/tmp/adblive_allow.status /data/adb/adblive_allow_sources /data/adb/adblive_allow_sources.prev /data/adb/adblive_allow_pending
+rm -f /data/local/tmp/adblive_allow.applied /data/local/tmp/adblive_allow.status /data/local/tmp/adblive_allow.status.tmp /data/adb/adblive_allow_sources /data/adb/adblive_allow_sources.new /data/adb/adblive_allow_sources.prev /data/adb/adblive_allow_pending /data/adb/adblive_allow_pending.tmp
+rm -rf /data/local/tmp/adblive_allow.lock
 
 # 3. 还原系统无线调试开关
 #    模块（system_server 里的盾）对"盾是否关闭"有 5s 缓存，刚删掉 armed 文件后

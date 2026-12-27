@@ -20,13 +20,15 @@ object AdbGuardManager {
     private const val CLEANER_B64_TMP = "/data/local/tmp/adblive_cleaner.b64.tmp"
     private const val CLEANER_VERSION_FILE = "/data/local/tmp/adblive_cleaner.ver"
     /** 脚本实现变更时递增：旧版本进程还活着也要重新部署 */
-    private const val CLEANER_VERSION = "4"
+    private const val CLEANER_VERSION = "6"
+    private const val SCRIPT_VERSION = "6"
     private const val ALLOW_FILE = "/data/adb/adblive_allow_sources"
     private const val ALLOW_PREV = "/data/adb/adblive_allow_sources.prev"
     private const val ALLOW_PENDING = "/data/adb/adblive_allow_pending"
     private const val ALLOW_CHAIN = "adblive_src"
     private const val ALLOW_STATE = "/data/local/tmp/adblive_allow.applied"
     private const val ALLOW_STATUS = "/data/local/tmp/adblive_allow.status"
+    private const val ALLOW_LOCK = "/data/local/tmp/adblive_allow.lock"
     const val ALLOW_ROLLBACK_SECONDS = 60
 
     data class AllowStatus(
@@ -78,35 +80,37 @@ object AdbGuardManager {
             .apply()
     }
 
-    /** 写来源白名单并启动 60 秒回滚保护；已有待确认配置时不覆盖最初的上一次配置。 */
+    /** 在 ALLOW_LOCK 保护下原子写入白名单并建立/保留 60 秒租约；成功输出 OK。 */
     fun writeAllowSourcesWithRollback(sources: String): Boolean {
         val b64 = Base64.encodeToString(sources.toByteArray(), Base64.NO_WRAP)
-        val cmd = "if [ ! -f " + ALLOW_PENDING + " ]; then " +
-            "if [ -f " + ALLOW_FILE + " ]; then cp -f " + ALLOW_FILE + " " + ALLOW_PREV + "; else rm -f " + ALLOW_PREV + "; fi; fi; " +
-            "printf '%s' '" + b64 + "' | base64 -d > " + ALLOW_FILE + " && chmod 644 " + ALLOW_FILE + " && " +
-            "date +%s > " + ALLOW_PENDING + " && chmod 600 " + ALLOW_PENDING
-        return ShellUtils.executeSu(cmd, 3000).isSuccess()
+        val cmd = "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " write-pending '" + b64 + "'; else echo FAIL; fi"
+        val r = ShellUtils.executeSu(cmd, 8000)
+        return r.output.lineSequence().any { it.trim() == "OK" }
     }
 
     /** 确认保留当前白名单（取消自动回滚）。 */
     fun confirmAllowSources(): Boolean {
         val r = ShellUtils.executeSu(
-            "rm -f " + ALLOW_PENDING + " " + ALLOW_PREV + "; " +
-            "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " apply-once && echo DONE; fi",
-            6000
+            "if test -f " + SCRIPT_PATH + "; then " +
+            "if [ -f " + ALLOW_PENDING + " ]; then rm -f " + ALLOW_PENDING + " " + ALLOW_PREV + "; fi; " +
+            "sh " + SCRIPT_PATH + " apply-once && echo DONE; " +
+            "else if [ -f " + ALLOW_PENDING + " ]; then rm -f " + ALLOW_PENDING + " " + ALLOW_PREV + "; fi; echo KEPT; fi",
+            8000
         )
-        return r.output.contains("DONE")
+        return r.output.lineSequence().any { val t = it.trim(); t == "DONE" || t == "KEPT" }
     }
 
-    /** 立即恢复上一次白名单；没有上一次配置则关闭来源限制。 */
+    /** 立即恢复上一次白名单；没有上一次配置则关闭来源限制。仅在 pending 仍存在时由脚本持锁恢复。 */
     fun rollbackAllowSources(): Boolean {
         val r = ShellUtils.executeSu(
+            "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " rollback-once; else " +
+            "if [ -f " + ALLOW_PENDING + " ]; then " +
             "if [ -f " + ALLOW_PREV + " ]; then mv -f " + ALLOW_PREV + " " + ALLOW_FILE + "; else rm -f " + ALLOW_FILE + "; fi; " +
-            "rm -f " + ALLOW_PENDING + " " + ALLOW_PREV + "; " +
-            "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " apply-once >/dev/null 2>&1; fi; echo ROLLED",
-            6000
+            "rm -f " + ALLOW_PENDING + " " + ALLOW_PREV + " " + ALLOW_STATE + "; echo ROLLED; " +
+            "else echo NOPENDING; fi; fi",
+            8000
         )
-        return r.output.contains("ROLLED")
+        return r.output.lineSequence().any { val t = it.trim(); t == "ROLLED" || t == "NOPENDING" }
     }
 
     fun readAllowStatus(): AllowStatus? {
@@ -141,6 +145,28 @@ object AdbGuardManager {
         val idx = r.output.indexOf("__FOUND__")
         if (idx < 0) return null
         return AllowFile(true, r.output.substring(idx + "__FOUND__".length).trim())
+    }
+
+    /** 是否还有待确认的新白名单（60 秒回滚保护进行中）；读取失败时保守返回 true，避免误判已结束。 */
+    fun isAllowPending(): Boolean {
+        val r = ShellUtils.executeSu("if [ -f " + ALLOW_PENDING + " ]; then echo yes; else echo no; fi", 2500)
+        val lines = r.output.lineSequence().map { it.trim() }.toList()
+        if (lines.any { it == "no" }) return false
+        return true
+    }
+
+    /** 读取 pending 租约的起始时间（epoch 毫秒）；用于 Activity 重建后恢复倒计时。 */
+    fun readAllowPendingStart(): Long? {
+        val r = ShellUtils.executeSu("cat " + ALLOW_PENDING + " 2>/dev/null", 2500)
+        if (!r.isSuccess()) return null
+        for (line in r.output.lineSequence()) {
+            val t = line.trim()
+            if (t.isNotEmpty() && t.all { it in '0'..'9' }) {
+                val sec = t.toLongOrNull() ?: continue
+                if (sec > 0) return sec * 1000L
+            }
+        }
+        return null
     }
 
     /** 读取当前连到固定 ADB 端口的 ADB 客户端来源 IP（/proc/net/tcp 与 tcp6）。 */
@@ -196,7 +222,7 @@ object AdbGuardManager {
     fun applyAllowNow(): Boolean {
         val r = ShellUtils.executeSu(
             "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " apply-once && echo DONE; fi",
-            6000
+            8000
         )
         return r.output.contains("DONE")
     }
@@ -209,16 +235,21 @@ object AdbGuardManager {
             "done; " +
             "\$BIN -w -F " + ALLOW_CHAIN + " 2>/dev/null; " +
             "\$BIN -w -X " + ALLOW_CHAIN + " 2>/dev/null; " +
-            "done; rm -f " + ALLOW_STATE + " " + ALLOW_STATUS + " " + ALLOW_PENDING + " " + ALLOW_PREV
+            "done; rm -f " + ALLOW_FILE + " " + ALLOW_FILE + ".new " + ALLOW_STATE + " " + ALLOW_STATUS + " " + ALLOW_STATUS + ".tmp " + ALLOW_PENDING + " " + ALLOW_PENDING + ".tmp " + ALLOW_PREV + "; " +
+            "rm -rf " + ALLOW_LOCK
     }
 
     fun cleanupSourceGuard(port: Int) {
-        ShellUtils.executeSu(firewallCleanupCmd(port), 3000)
+        ShellUtils.executeSu(firewallCleanupCmd(port), 4000)
     }
 
-    /** 关闭来源限制：删白名单文件并立即拆掉防火墙规则。 */
+    /** 关闭来源限制：持锁删白名单文件并拆掉防火墙规则。 */
     fun clearAllowSources(port: Int): Boolean {
-        return ShellUtils.executeSu("rm -f " + ALLOW_FILE + "; " + firewallCleanupCmd(port), 3000).isSuccess()
+        val r = ShellUtils.executeSu(
+            "if test -f " + SCRIPT_PATH + "; then sh " + SCRIPT_PATH + " clear-allow; else rm -f " + ALLOW_FILE + "; " + firewallCleanupCmd(port) + "; echo CLEARED; fi",
+            8000
+        )
+        return r.output.lineSequence().any { it.trim() == "CLEARED" }
     }
 
     /** Write boot auto-start marker file so the guard knows whether to self-start at boot */
@@ -245,7 +276,7 @@ object AdbGuardManager {
     }
 
     fun isScriptVersionCurrent(): Boolean {
-        val r = ShellUtils.executeSu("grep -q '^ADBLIVE_SCRIPT_VERSION=3$' " + SCRIPT_PATH + " 2>/dev/null && echo yes", 2500)
+        val r = ShellUtils.executeSu("grep -q '^ADBLIVE_SCRIPT_VERSION=" + SCRIPT_VERSION + "$' " + SCRIPT_PATH + " 2>/dev/null && echo yes", 2500)
         return r.isSuccess() && r.output.contains("yes")
     }
 
@@ -255,7 +286,7 @@ object AdbGuardManager {
         val safePid = if (pid.isNotEmpty() && pid.all { it.isDigit() }) pid else ""
         val cmd = (if (safePid.isNotEmpty()) "kill -9 " + safePid + " 2>/dev/null; " else "") +
             "pkill -9 -f 'service.d/99_adblive_guard[.]sh' 2>/dev/null; " +
-            "sleep 1; rm -rf /data/local/tmp/adblive_guard.lock; exit 0"
+            "sleep 1; rm -rf /data/local/tmp/adblive_guard.lock " + ALLOW_LOCK + "; exit 0"
         ShellUtils.executeSu(cmd, 4000)
         invalidateStateCache()
         return deployAndStart(context)
@@ -337,7 +368,8 @@ object AdbGuardManager {
         "pkill -9 -f '[a]dblive_uninstalled' 2>/dev/null; exit 0"
     )
         invalidateStateCache()
-        // 守护停了，但 App 设的固定端口可能还在，交给一次性清理器兜底（卸载后零残留）
+        // 守护停了：来源限制依赖被动守护的 10s 校准与 60s 回滚，一并停止并清空配置与规则
+        saveAllowConfig(context, false, "")
         val port = ShellUtils.executeSu("getprop service.adb.tcp.port").scalar()
         cleanupSourceGuard(port.toIntOrNull() ?: 5555)
         if (port == "5555") ensureUninstallCleaner(context) else removeUninstallCleaner()

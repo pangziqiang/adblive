@@ -3,7 +3,7 @@ package com.adblive.app.util
 import java.net.Inet6Address
 import java.net.InetAddress
 
-/** 解析并校验来源白名单（IP 或 CIDR，一行或多空格分隔一条）。 */
+/** 解析并校验来源白名单（IP 或 CIDR，一行或多空格分隔一条），并规范化为网络地址。 */
 object SourceAllowlist {
     fun normalize(text: String): List<String> {
         val out = LinkedHashSet<String>()
@@ -13,8 +13,8 @@ object SourceAllowlist {
             for (token in line.split(Regex("\\s+"))) {
                 val entry = token.trim()
                 if (entry.isEmpty()) continue
-                if (!isValid(entry)) throw IllegalArgumentException(entry)
-                out.add(entry)
+                val canon = canonicalize(entry) ?: throw IllegalArgumentException(entry)
+                out.add(canon)
             }
         }
         return out.toList()
@@ -22,29 +22,65 @@ object SourceAllowlist {
 
     private fun isDigits(s: String): Boolean = s.isNotEmpty() && s.all { it in '0'..'9' }
 
-    private fun isValid(entry: String): Boolean {
+    /** 返回规范化后的地址（CIDR 主机位清零，拒绝前导零/混合格式）；非法返回 null。 */
+    private fun canonicalize(entry: String): String? {
         val slash = entry.indexOf('/')
+        if (slash >= 0 && entry.indexOf('/', slash + 1) >= 0) return null
         val addr = if (slash >= 0) entry.substring(0, slash) else entry
-        val prefix = if (slash >= 0) entry.substring(slash + 1) else null
-        if (prefix != null && !isDigits(prefix)) return false
+        if (addr.isEmpty()) return null
+        val prefix: Int?
+        if (slash >= 0) {
+            val p = entry.substring(slash + 1)
+            if (!isDigits(p) || p.length > 3) return null
+            prefix = p.toIntOrNull() ?: return null
+        } else {
+            prefix = null
+        }
 
         if (addr.contains(':')) {
-            if (!addr.matches(Regex("[0-9A-Fa-f:.]+"))) return false
-            if (prefix != null && prefix.toInt() !in 0..128) return false
-            return try {
-                InetAddress.getByName(addr) is Inet6Address
-            } catch (_: Exception) {
-                false
-            }
+            // 只接受纯十六进制/冒号的 IPv6 文本；拒绝 IPv4-mapped 等混合写法，避免与 ip6tables 归类不一致
+            if (!addr.matches(Regex("[0-9A-Fa-f:]+"))) return null
+            if (prefix != null && prefix !in 0..128) return null
+            val parsed = try { InetAddress.getByName(addr) } catch (_: Exception) { return null }
+            if (parsed !is Inet6Address) return null
+            val bits = prefix ?: 128
+            val masked = maskBytes(parsed.address, bits)
+            val canon = try { InetAddress.getByAddress(masked).hostAddress } catch (_: Exception) { return null }
+            return if (slash >= 0) canon + "/" + bits else canon
         }
 
         val parts = addr.split('.')
-        if (parts.size != 4) return false
-        for (p in parts) {
-            if (!isDigits(p) || p.length > 3 || p.toInt() > 255) return false
+        if (parts.size != 4) return null
+        val bytes = ByteArray(4)
+        for ((i, p) in parts.withIndex()) {
+            if (!isDigits(p) || p.length > 3) return null
+            if (p.length > 1 && p[0] == '0') return null
+            val v = p.toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            bytes[i] = v.toByte()
         }
-        if (prefix != null && prefix.toInt() !in 0..32) return false
-        return true
+        val bits = prefix ?: 32
+        if (bits !in 0..32) return null
+        val masked = maskBytes(bytes, bits)
+        val canon = try { InetAddress.getByAddress(masked).hostAddress } catch (_: Exception) { return null }
+        return if (slash >= 0) canon + "/" + bits else canon
+    }
+
+    private fun maskBytes(src: ByteArray, prefix: Int): ByteArray {
+        val out = src.copyOf()
+        for (i in out.indices) {
+            val start = i * 8
+            when {
+                prefix >= start + 8 -> {}
+                prefix <= start -> out[i] = 0
+                else -> {
+                    val keep = prefix - start
+                    val mask = (0xFF shl (8 - keep)) and 0xFF
+                    out[i] = (out[i].toInt() and mask).toByte()
+                }
+            }
+        }
+        return out
     }
 
     /** 判断 ip 是否被 entries（规范化后的 IP/CIDR 列表）中的某一条覆盖。 */
@@ -59,32 +95,12 @@ object SourceAllowlist {
     }
 
     private fun parse(entry: String): Pair<ByteArray, Int>? {
-        if (!isValid(entry)) return null
-        val slash = entry.indexOf('/')
-        val addrStr = if (slash >= 0) entry.substring(0, slash) else entry
-        val prefixStr = if (slash >= 0) entry.substring(slash + 1) else null
-        val addr = try { InetAddress.getByName(addrStr) } catch (_: Exception) { return null }
-        var bytes = addr.address
-        val bits = bytes.size * 8
-        if (prefixStr != null && prefixStr.toInt() > bits) return null
-        if (bytes.size == 16 && isMappedV4(bytes)) {
-            bytes = bytes.copyOfRange(12, 16)
-            // 映射型 IPv6 按 IPv4 处理时，只有 /96 及更长的前缀能对应到 IPv4 位数
-            if (prefixStr != null && prefixStr.toInt() < 96) return null
-        }
-        val prefix = when {
-            prefixStr == null -> bytes.size * 8
-            bytes.size == 4 && slash >= 0 && addrStr.contains(':') -> prefixStr.toInt() - 96
-            else -> prefixStr.toInt()
-        }
-        if (prefix !in 0..(bytes.size * 8)) return null
-        return bytes to prefix
-    }
-
-    private fun isMappedV4(b: ByteArray): Boolean {
-        if (b.size != 16) return false
-        for (i in 0..9) if (b[i].toInt() != 0) return false
-        return b[10].toInt() and 0xFF == 0xFF && b[11].toInt() and 0xFF == 0xFF
+        val canon = canonicalize(entry) ?: return null
+        val slash = canon.indexOf('/')
+        val addrStr = if (slash >= 0) canon.substring(0, slash) else canon
+        val prefix = if (slash >= 0) canon.substring(slash + 1).toIntOrNull() ?: return null else null
+        val bytes = try { InetAddress.getByName(addrStr).address } catch (_: Exception) { return null }
+        return bytes to (prefix ?: (bytes.size * 8))
     }
 
     private fun prefixMatches(a: ByteArray, b: ByteArray, prefix: Int): Boolean {
